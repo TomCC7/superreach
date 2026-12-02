@@ -1,0 +1,22 @@
+SuperReach
+Copyright 2026 the SuperReach contributors
+
+SuperReach source is provided under the Apache License, Version 2.0.
+
+The interactive OpenYAM browser demo is hosted separately at
+https://huggingface.co/spaces/playercc7/superreach. Its MuJoCo (Apache-2.0)
+and Three.js (MIT) runtime and license texts are not shipped in this
+repository. The demo uses the OpenYAM robot description and meshes, revision
+f9853344bbc9fa00aade6ff3ffb7db6532d185e1. The assets are not included or
+licensed by this repository. Supply assets that you have permission to use.
+
+The GPU learner includes portions of SuperMimic, copyright (c) 2026
+ETH Zurich, Chong Zhang. See third_party/SuperMimic-LICENSE.txt for the
+MIT license covering these files.
+
+MakerMods Metal Arm meshes and robot description are derived from
+https://github.com/makermods-robotics/metal-python-ros (revision
+bccf3c82a21453a7b1784a94966456e16ff0f008), copyright (c) 2025 MakerMods,
+under the MIT license (upstream metal_sdk/LICENSE; reproduced at
+third_party/MakerMods-LICENSE.txt). The MuJoCo scene is adapted for simulation.
+The Git checkout does not include these meshes or model weights.

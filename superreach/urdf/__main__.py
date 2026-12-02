@@ -1,0 +1,179 @@
+"""URDF → reference data → CPU or CUDA training → closed-loop MuJoCo deployment."""
+import argparse
+import json
+import math
+from pathlib import Path
+
+from .data import generate
+from .deploy import evaluate, export, write_plot
+from .learn import train
+from .scene import prepare
+
+
+def model_options(p):
+    p.add_argument('--urdf', type=Path, required=True)
+    p.add_argument('--end-effector-link')
+    p.add_argument('--home-q', type=float, nargs='+')
+    p.add_argument('--kp', type=float, nargs='+', default=50., help='Scalar or one value per compiled joint')
+    p.add_argument('--kd', type=float, nargs='+', default=4.)
+    p.add_argument('--ctrl-dt', type=float, default=.02)
+    p.add_argument('--sim-dt', type=float, default=.002)
+    p.add_argument('--package-root', type=Path, help='Parent directory of package:// mesh packages')
+    p.add_argument('--drop-visual-meshes', action='store_true', help='Drop only mesh visuals (e.g. unsupported DAE)')
+
+
+def data_options(p, backend_flag):
+    p.add_argument(backend_flag, dest='data_backend', choices=['cpu', 'curobo'], default='cpu')
+    p.add_argument('--cases-per-suite', '--episodes-per-suite', '--count', type=int, default=4,
+                   help='Number of distinct sampled episodes per HOLD, STEP and TRACK suite')
+    p.add_argument('--ticks', type=int, help='Samples per episode (default: 64 CPU, 301 cuRobo)')
+    p.add_argument('--radius', type=float, help='Endpoint radius around home, rad (default: .22 CPU, full limits cuRobo)')
+    p.add_argument('--batch-size', type=int, help='cuRobo planner batch size (default: 32)')
+    p.add_argument('--max-batches', type=int, default=64, help='cuRobo solve batch budget per TRACK mode')
+
+
+def train_options(p):
+    p.add_argument('--device', choices=['cpu', 'cuda', 'auto'], default='cpu',
+                   help='Training backend; auto uses CUDA only when CUDA and mjlab are available')
+    p.add_argument('--num-envs', type=int, help='Number of parallel CUDA worlds (default: 2048)')
+    p.add_argument('--wm-batch', type=int, help='CUDA short world-model minibatch (default: 512)')
+    p.add_argument('--actor-batch', type=int, help='CUDA actor/critic imagination batch (default: 1024)')
+    p.add_argument('--lr-scale', type=float, default=1.0,
+                   help='Scale CUDA world-model, actor, and critic learning rates (default: %(default)s)')
+    p.add_argument('--updates', type=int, help='Optimizer updates (default: 8 CPU, 20000 CUDA)')
+    p.add_argument('--horizon', type=int, help='Actor imagination ticks (default: 8 CPU, 32 CUDA)')
+    p.add_argument('--goal-source', choices=['bank', 'online'], default='bank')
+    p.add_argument('--action-delay', type=float, default=20., help='Maximum randomized command delay, ms (0–40)')
+    p.add_argument('--obs-delay', type=int, default=1, help='Maximum randomized q/dq delay, policy frames (0–2)')
+    p.add_argument('--kq-smooth', type=float, default=.01, help='Newest-frame q sensitivity loss weight')
+    p.add_argument('--kq-sigma', type=float, default=.0025, help='Perturbation standard deviation, radians')
+    p.add_argument('--command-slew', type=float, default=-.10, help='Nonpositive issued-command rate reward coefficient')
+    p.add_argument('--command-accel', type=float, default=0., help='Nonpositive second-difference reward coefficient')
+    p.add_argument('--disable-away', action=argparse.BooleanOptionalAction, default=None,
+                   help='Remove away penalties and joint approach; retain Cartesian approach (default on CUDA)')
+
+
+def eval_options(p):
+    p.add_argument('--delays', type=float, nargs='+', default=[0., 10., 20., 30., 40.], help='Fixed action delays in ms')
+    p.add_argument('--plot', type=Path, help='Write an optional SVG summary to a new file')
+    p.add_argument('--eval-obs-delay', type=int, default=0, help='Fixed evaluation q/dq delay in policy frames')
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest='command', required=True)
+    for cmd in ('prepare', 'generate-data', 'train', 'eval', 'export', 'run-e2e'):
+        s = sub.add_parser(cmd)
+        s.add_argument('--output', type=Path, required=True, help='New directory (eval: new JSON file)')
+        if cmd in ('prepare', 'run-e2e'):
+            model_options(s)
+        else:
+            s.add_argument('--scene', type=Path, required=True, help='Prepared scene directory')
+        if cmd in ('generate-data', 'run-e2e'):
+            data_options(s, '--backend' if cmd == 'generate-data' else '--data-backend')
+        if cmd == 'generate-data':
+            s.add_argument('--urdf', type=Path, help='Original URDF used to prepare the scene (required for cuRobo)')
+            s.add_argument('--package-root', type=Path, help='Parent directory of package:// mesh packages')
+        if cmd in ('generate-data', 'train', 'run-e2e'):
+            s.add_argument('--seed', type=int, default=20261118)
+        if cmd in ('train', 'run-e2e'):
+            train_options(s)
+        if cmd in ('train', 'eval'):
+            s.add_argument('--dataset', type=Path, required=cmd == 'eval')
+        if cmd in ('eval', 'run-e2e'):
+            eval_options(s)
+        if cmd in ('eval', 'export'):
+            s.add_argument('--checkpoint', type=Path, required=True)
+        if cmd == 'run-e2e':
+            s.add_argument('--export-onnx', action='store_true')
+    return p
+
+
+def main():
+    p = parser()
+    a = p.parse_args()
+    cmd, out = a.command, a.output
+
+    def make(scene):
+        return prepare(a.urdf, scene, a.end_effector_link, a.kp, a.kd, a.ctrl_dt, a.sim_dt,
+                       a.home_q, a.package_root, a.drop_visual_meshes)
+
+    def bank(scene, dest, seed):
+        if a.data_backend == 'curobo':
+            from .curobo_data import generate_curobo
+            return generate_curobo(scene, dest, a.urdf, a.package_root, a.cases_per_suite,
+                                  a.ticks if a.ticks is not None else 301, a.radius, seed,
+                                  a.batch_size if a.batch_size is not None else 32, a.max_batches)
+        return generate(scene, dest, a.cases_per_suite, a.ticks if a.ticks is not None else 64,
+                        a.radius if a.radius is not None else .22, seed)
+
+    cuda_sizes = ('num_envs', 'wm_batch', 'actor_batch')
+
+    def fit(scene, dest, data):
+        fields = ('updates', 'horizon', 'seed', 'goal_source', 'action_delay', 'obs_delay', 'kq_smooth',
+                  'kq_sigma', 'command_slew', 'command_accel', 'disable_away')
+        opts = {key: getattr(a, key) for key in fields if getattr(a, key) is not None}
+        if gpu_api is None:
+            res = train(scene, dest, data, **opts)
+        else:
+            opts.update({key: getattr(a, key) for key in cuda_sizes if getattr(a, key) is not None})
+            opts['lr_scale'] = a.lr_scale
+            res = train_cuda(scene, dest, data, api=gpu_api, **opts)
+        return {key: res[key] for key in ('device', 'updates', 'checkpoint_sha256')}
+
+    def run_eval(scene, data, checkpoint, report):
+        if a.plot is not None and (a.plot.exists() or a.plot.resolve() == report.resolve()):
+            raise ValueError('--plot must point to a new file distinct from the evaluation JSON')
+        res = evaluate(scene, data, checkpoint, report, a.delays, a.eval_obs_delay)
+        if a.plot is not None:
+            a.plot.parent.mkdir(parents=True, exist_ok=True)
+            write_plot(res, a.plot)
+        return {key: res[key] for key in ('cases', 'failures', 'ticks', 'held_out_dataset')}
+
+    failures = 0
+    gpu_api = None
+    try:
+        if cmd in ('train', 'run-e2e'):
+            if a.device != 'cpu':
+                from .gpu_learn import simulation_api, train_cuda
+                gpu_api = simulation_api(required=a.device == 'cuda')
+            for key in cuda_sizes:
+                value = getattr(a, key)
+                if value is not None and (value < 1 or gpu_api is None):
+                    raise ValueError(f'--{key.replace("_", "-")} must be positive and requires the CUDA backend')
+            if not math.isfinite(a.lr_scale) or a.lr_scale <= 0:
+                raise ValueError('--lr-scale must be finite and positive')
+            if a.lr_scale != 1.0 and gpu_api is None:
+                raise ValueError('Non-default --lr-scale requires the CUDA backend')
+        if cmd == 'prepare':
+            result = make(out)
+        elif cmd == 'generate-data':
+            result = bank(a.scene, out, a.seed)
+        elif cmd == 'train':
+            result = fit(a.scene, out, a.dataset)
+        elif cmd == 'eval':
+            result = run_eval(a.scene, a.dataset, a.checkpoint, out)
+            failures = result['failures']
+        elif cmd == 'export':
+            result = export(a.scene, a.checkpoint, out)
+        else:
+            out.mkdir(parents=True, exist_ok=False)
+            scene, train_bank, eval_bank, model = (out/name for name in ('scene', 'train_data', 'eval_data', 'train'))
+            spec = make(scene)
+            if a.goal_source == 'bank':
+                bank(scene, train_bank, a.seed)
+            bank(scene, eval_bank, a.seed+1)
+            result = dict(joints=spec['joint_names'], train=fit(scene, model, train_bank if a.goal_source == 'bank' else None))
+            evaluation = run_eval(scene, eval_bank, model/'actor.pt', out/'eval.json')
+            result['eval'] = evaluation
+            failures = evaluation['failures']
+            if a.export_onnx:
+                export(scene, model/'actor.pt', out/'export')
+    except (ValueError, OSError) as exc:
+        p.error(str(exc))
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return int(failures > 0)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -29,6 +29,9 @@ gpu = ["mjlab==1.6.1", "mujoco==3.11.0", "mujoco-warp==3.11.0", "warp-lang==1.14
 include = ["superreach", "superreach.*"]
 namespaces = false
 
+[tool.setuptools.package-data]
+"superreach.urdf" = ["presets/*.json"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

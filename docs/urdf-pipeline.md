@@ -85,6 +85,21 @@ Both backends use dual goal encoders, tri-mode conditioning, causal 16-frame his
 | `--disable-away` | Remove away penalties in all modes and approach shaping in joint mode; keep Cartesian approach. |
 | `--goal-source online` | Draw a fresh contact-screened stationary FK target at episode reset, without reading a training archive. Pass no `--dataset`; with `run-e2e`, a separately generated evaluation bank still exists. This changes the training goal distribution and is not a single-variable comparison with mixed-bank training. |
 
+See [physical domain randomization](urdf-physical-dr.md) for opt-in payload and hardware variation, history-only SysID, payload-jump evaluation, and the full 40 ms N81 recipe.
+
+CPU and CUDA `train` and `run-e2e` support two opt-in tracking shapes.
+`--tracking-reward log-multiscale` replaces the broad and fine tiers with a single
+smooth log-Charbonnier term per applicable error. `--tracking-reward linear-log`
+adds a log penalty to a smooth linear tracking term, preserving far-field slope
+while strengthening near-target gradients. Its peak tracking rate is 5.5 in every
+mode. Neither option changes the other reward terms.
+`--tracking-log-scale` sets the TCP scale in metres (default `0.003`, valid range
+`[1e-6, 1.0]`); orientation and joint scales change proportionally.
+`--tracking-log-weight` (default `2.0`, valid range `(0, 100]`) applies only to
+`linear-log`. The default `--tracking-reward legacy` ignores both knobs.
+Opt-in settings are recorded in the training recipe and checkpoint lineage, and in
+CUDA `status.json`.
+
 `training.json` records completed optimizer counts and per-update losses/gradient norms. `actor.pt` is an inference checkpoint, not a resumable optimizer snapshot. Evaluation reloads the actor and runs it against actual native physics, no teacher or world-model substitution. `eval.json` includes suite/mode/case identities, action delays, observed duration, TCP/orientation/joint error, rollout contact ticks, issued-command slew, joint acceleration and joint jitter (RMS of the second position difference divided by √6; includes intended motion). Metrics are over observed post-step samples, and a divergent rollout is retained and makes the CLI fail. P95 values are per rollout; the optional SVG averages those per-case P95s across completed cases and exposes incomplete counts separately. A small CPU run checks interfaces, not tracking quality or hardware readiness.
 
 ## 7-DoF Franka Emika Panda on CUDA

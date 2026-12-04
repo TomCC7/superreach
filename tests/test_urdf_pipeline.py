@@ -100,13 +100,22 @@ def test_full_cli_and_checkpoint(tmp_path):
         load_bank(eval_data, wrong_spec)
 
 
-def test_online_runs_without_archive(tmp_path):
+@pytest.mark.parametrize('tracking', ({}, dict(tracking_reward='log-multiscale', tracking_log_scale=.003),
+                                      dict(tracking_reward='linear-log', tracking_log_scale=.002,
+                                           tracking_log_weight=3.)))
+def test_online_runs_without_archive(tmp_path, tracking):
+    flags = [arg for k, v in tracking.items() for arg in ('--'+k.replace('_', '-'), str(v))]
     out = tmp_path/'online'
     cli('run-e2e', '--urdf', EXAMPLE, '--output', out, '--goal-source', 'online', '--ticks', 16,
-        '--updates', 2, '--cases-per-suite', 1, '--delays', 40, '--eval-obs-delay', 2, '--kq-smooth', 0)
+        '--updates', 2, '--cases-per-suite', 1, '--delays', 40, '--eval-obs-delay', 2, '--kq-smooth', 0, *flags)
     t = json.loads((out/'train/training.json').read_text())
     assert not (out/'train_data').exists() and t['lineage']['dataset'] is None
     assert t['training_episodes'] == dict(HOLD=1, STEP=0, TRACK=0)
+    model, spec = load_scene(out/'scene')
+    _, payload = load_policy(model, spec, out/'train/actor.pt')
+    for fields in (t['recipe'], t['lineage'], payload['lineage']):
+        assert {k: v for k, v in fields.items() if k.startswith('tracking_')} == tracking
+    assert all(np.isfinite(row['actor_grad']) and row['actor_grad'] > 0 for row in t['metrics'])
     assert all('kq_raw' not in row for row in t['metrics'])
     report = json.loads((out/'eval.json').read_text())
     assert report['cases'] == 9 and report['failures'] == 0

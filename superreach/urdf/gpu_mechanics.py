@@ -114,13 +114,20 @@ class DynamicsNormalization(RunningMeanStd):
 
 
 class Dynamics(nn.Module):
-    """Predict rates for q/dq and integrate them over one real control period."""
-    def __init__(self, n, dt):
+    """Predict rates for q/dq and integrate them over one real control period.
+
+    ``context`` > 0 appends the episode's normalized physical theta (already
+    centered/scaled by the bound DR profile) after the command delay. State and
+    action normalization and the state-rate objective are unchanged; a zero
+    context reproduces the nominal module, initialization and inputs exactly.
+    """
+    def __init__(self, n, dt, context=0):
         super().__init__()
         self.dt = dt
+        self.context = context
         self.state_normalizer = DynamicsNormalization(2*n)
         self.action_normalizer = DynamicsNormalization(n)
-        self.mlp = build_mlp(3*n+1, (512, 512, 512), 2*n)
+        self.mlp = build_mlp(3*n+1+context, (512, 512, 512), 2*n)
         nn.init.zeros_(self.mlp[-1].weight)
         nn.init.zeros_(self.mlp[-1].bias)
 
@@ -129,19 +136,27 @@ class Dynamics(nn.Module):
         self.state_normalizer.update(state)
         self.action_normalizer.update(applied)
 
-    def forward(self, state, applied, delay):
-        x = torch.cat((self.state_normalizer(state), self.action_normalizer(applied), delay[..., None]), -1)
+    def forward(self, state, applied, delay, theta=None):
+        if (theta is None) != (not self.context):
+            raise ValueError(f'Dynamics expects {self.context} physical context columns')
+        parts = (self.state_normalizer(state), self.action_normalizer(applied), delay[..., None])
+        x = torch.cat(parts if theta is None else (*parts, theta), -1)
         return state + self.dt*self.mlp(x)
 
 
-def fit_dynamics(wm, replay, count, horizon, rng, substeps, *, slow_ranked=False):
+def fit_dynamics(wm, replay, count, horizon, rng, substeps, *, slow_ranked=False, contexts=None):
     """Unroll from frame zero, with no teacher forcing (N53 WM learner)."""
-    return dynamics_loss(wm, sample_dynamics(replay, count, horizon, rng, slow_ranked), substeps)
+    return dynamics_loss(wm, sample_dynamics(replay, count, horizon, rng, slow_ranked, contexts), substeps)
 
 
-def sample_dynamics(replay, count, horizon, rng, slow_ranked=False):
-    real = replay.sample(2*count if slow_ranked else count, horizon, rng,
-                         'state', 'applied', 'next_state', 'delay')
+def sample_dynamics(replay, count, horizon, rng, slow_ranked=False, contexts=None):
+    """Reset-free real windows. With ``contexts`` (an immutable ``[recipes, C]`` table),
+    each step's theta is looked up from the replayed recipe index of that same transition.
+    The lookup draws no random numbers, so the replay RNG stream is unchanged."""
+    fields = ('state', 'applied', 'next_state', 'delay') + (() if contexts is None else ('recipe',))
+    real = replay.sample(2*count if slow_ranked else count, horizon, rng, *fields)
+    if contexts is not None:
+        real['theta'] = contexts[real.pop('recipe')]
     if slow_ranked:
         ordinary = count-count//4
         speed = real['state'][..., real['state'].shape[-1]//2:].norm(dim=-1).amax(0)
@@ -154,8 +169,9 @@ def sample_dynamics(replay, count, horizon, rng, slow_ranked=False):
 def dynamics_loss(wm, real, substeps):
     state = real['state'][0]
     errors = []
-    for applied, nxt, delay in zip(real['applied'], real['next_state'], real['delay'], strict=True):
-        state = wm(state, applied, delay/substeps)
+    theta = real.get('theta')
+    for t, (applied, nxt, delay) in enumerate(zip(real['applied'], real['next_state'], real['delay'], strict=True)):
+        state = wm(state, applied, delay/substeps) if theta is None else wm(state, applied, delay/substeps, theta[t])
         errors.append((state-nxt).square())
     q, dq = torch.stack(errors).chunk(2, dim=-1)
     q_mse, dq_mse = q.mean(), dq.mean()

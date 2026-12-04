@@ -7,6 +7,13 @@ from .networks import RunningMeanStd, build_mlp
 MASKS = ((1,1,0),(1,0,0),(1,1,1))
 
 
+def sysid_head(theta_dim):
+    """Training-only 10→64→theta head; never part of Actor state or the exported ABI."""
+    if theta_dim < 1:
+        raise ValueError('SysID head needs at least one active theta column')
+    return build_mlp(10, (64,), theta_dim)
+
+
 class Actor(nn.Module):
     def __init__(self, fk, home):
         super().__init__()
@@ -35,6 +42,10 @@ class Actor(nn.Module):
         valid = h[..., self.proprio:self.proprio+1]
         x = self.obs_normalizer(torch.where(valid.bool(), h[..., :self.proprio], 0.))
         return torch.cat((torch.where(valid.bool(), x, 0.), valid), -1)
+
+    def history_latent(self, history):
+        """Causal 10D history latent exactly as consumed by the decoder (no truth inputs)."""
+        return self.history_encoder(self.history_features(history).flatten(1))
 
     def features(self, history, goal, goal_q, mode):
         q = history[:, -1, :self.n]

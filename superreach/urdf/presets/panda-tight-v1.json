@@ -1,0 +1,34 @@
+{
+  "schema": "superreach.urdf.dr/1",
+  "name": "panda-tight-v1",
+  "description": "Panda calibrated physical DR. Initial simulator priors, not measured part tolerances. Payload: 0-3 kg solid-sphere proxy (r=40 mm) at +35 mm along arm_tcp_site +Z on massless panda_link8, +/-15 mm XY, +/-20 mm Z; 10% exactly empty; no collision geometry. Links (joint bodies panda_link1..7): mass x[0.95,1.05], COM +/-3 mm per body axis, principal inertia x[0.92,1.08]. Passive additions over compiled zero baseline, proximal J1-4 / distal J5-7: armature 0-0.20 / 0-0.08 kg*m^2, frictionloss 0-0.60 / 0-0.35 N*m, damping 0-0.30 / 0-0.15 N*m*s/rad. Kp/Kv and effort caps fixed. 10% exact-nominal hardware draws. Sensor noise and transport delays are not part of this profile.",
+  "units": "SI: m, kg, s, rad, N*m, kg*m^2",
+  "binding": {
+    "scene_digest": "3615e25cd2eba0d1677ddac35412ece8efc048f0374269512e7445f079c5c8a5",
+    "joint_names": ["panda_joint1", "panda_joint2", "panda_joint3", "panda_joint4", "panda_joint5", "panda_joint6", "panda_joint7"],
+    "mujoco": "3.11.0"
+  },
+  "seeds": {"catalog": 20261202},
+  "payload": {
+    "mount_site": "arm_tcp_site",
+    "max_kg": 3.0,
+    "anchors_kg": [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
+    "rows": 2048,
+    "center_m": [0.0, 0.0, 0.035],
+    "offset_m": [0.015, 0.015, 0.020],
+    "radius_m": 0.04,
+    "empty_probability": 0.1,
+    "catalog_sha256": "0f218b904416aa224ed8b80975d53ce8a463370300ad95e735703d541c04c77b"
+  },
+  "hardware": {
+    "nominal_probability": 0.1,
+    "link_mass_scale": [0.95, 1.05],
+    "link_com_offset_m": [0.003, 0.003, 0.003],
+    "link_inertia_scale": [0.92, 1.08],
+    "damping_add": [[0, 0.30], [0, 0.30], [0, 0.30], [0, 0.30], [0, 0.15], [0, 0.15], [0, 0.15]],
+    "frictionloss_add": [[0, 0.60], [0, 0.60], [0, 0.60], [0, 0.60], [0, 0.35], [0, 0.35], [0, 0.35]],
+    "armature": {"mode": "add", "range": [[0, 0.20], [0, 0.20], [0, 0.20], [0, 0.20], [0, 0.08], [0, 0.08], [0, 0.08]]},
+    "kp_scale": [1.0, 1.0],
+    "kv_scale": [1.0, 1.0]
+  }
+}

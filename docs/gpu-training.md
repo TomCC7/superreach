@@ -21,3 +21,11 @@ The `gpu` extra pins mjlab 1.6.1, MuJoCo and MuJoCo Warp 3.11.0, and Warp 1.14.0
 Use `--device cuda` on `train` or `run-e2e` to require CUDA. `--device auto` uses CPU if CUDA or the optional simulator imports are unavailable; failures after backend selection do not fall back to CPU. `--device cpu` is the default. Use `CUDA_VISIBLE_DEVICES` to select a GPU and `--num-envs` to size the CUDA batch.
 
 See the [Franka Panda walkthrough](urdf-pipeline.md#7-dof-franka-emika-panda-on-cuda) for scene preparation, reference data generation, training, native evaluation and ONNX export.
+
+## Optional differentiable FK self-clearance
+
+Set `--self-collision-fk-weight W` to subtract `dt * W * sum(relu(margin - clearance)^2)` from each imagined transition and from the real-transition critic TD target. The enabled critic mixes imagined and real losses equally. `--self-collision-margin` is in metres and defaults to `0.03`; at this margin `W=600` costs `0.54` reward units per second for one pair at zero clearance. With weight zero (the default), there is no proxy setup, FK calculation, additional replay field, or reward change. The actor/checkpoint ABI and world-model objective are unchanged.
+
+The trainer builds pairs from the compiled fixed-base scene (non-world bodies, contact masks, explicit pairs/excludes, and MuJoCo's weld/parent rules). Sphere and capsule axes are exact; boxes, cylinders, ellipsoids and meshes use enclosing proxies. A box-face projection bound tightens the capsule estimate. The estimated clearance is piecewise differentiable; it is neither a mesh penetration depth nor a safety certificate, and it is evaluated at sampled poses, not swept between them. Contact-free references can be inside the requested margin or be conservatively flagged by the proxies. Validate margin and weight against your robot's actual contact and tracking metrics before adopting them.
+
+See the [N81 recipe](urdf-physical-dr.md#n81-cuda-recipe) for the 40 ms physical-DR training configuration. It leaves the optional clearance reward disabled.

@@ -233,14 +233,70 @@ def test_32_tick_imagination_replays_schedule_and_backpropagates(monkeypatch):
     monkeypatch.setattr('superreach.urdf.gpu_learn.score', lambda _, x, *args: x[:, 0])
     critic = torch.nn.Linear(16, 1)
     target = torch.nn.Linear(16, 1).requires_grad_(False)
-    loss, value, _ = imagine(actor, dynamics, critic, target, starts, refs, torch.zeros(1),
-                             dict(horizon=ACTOR_HORIZON, ctrl_dt=.02, substeps=10, kq_smooth=0),
-                             torch.Generator().manual_seed(0))
+    recipe = dict(horizon=ACTOR_HORIZON, ctrl_dt=.02, substeps=10, kq_smooth=0)
+    rng = torch.Generator().manual_seed(0)
+    loss, value, logs = imagine(actor, dynamics, critic, target, starts, refs, torch.zeros(1), recipe, rng)
     assert len(calls) == 32 and actor.modes == [0]*10 + [2]*22
     loss.backward()
     assert actor.u.grad is not None and abs(actor.u.grad) > 1
     value.backward()
     assert critic.weight.grad is not None
+    original_grad = actor.u.grad.detach().clone()
+    actor.zero_grad()
+    rng_zero = torch.Generator().manual_seed(0)
+    zero_loss, zero_value, zero_logs = imagine(actor, dynamics, critic, target, starts, refs, torch.zeros(1),
+                                              dict(recipe, self_collision_fk_weight=0.), rng_zero)
+    torch.testing.assert_close((zero_loss, zero_value, zero_logs), (loss, value, logs), rtol=0, atol=0)
+    assert torch.equal(rng_zero.get_state(), rng.get_state())
+    zero_loss.backward()
+    torch.testing.assert_close(actor.u.grad, original_grad, rtol=0, atol=0)
+
+
+def test_fk_shaping_uses_real_successor_and_masks_after_terminal(monkeypatch):
+    class Actor:
+        masks = torch.ones(3, 3)
+        u = torch.tensor(.2, requires_grad=True)
+
+        def rollout(self, h, pose, q, mode):
+            return self.u.expand_as(q)
+
+        def fk(self, q):
+            return q.new_zeros((len(q), 3)), q.new_zeros((len(q), 4))
+
+    class Clearance:
+        nq = 1
+
+        def penalty(self, q, margin):
+            return (margin-q[..., 0]).relu().square()
+
+    actor = Actor()
+    state = torch.zeros(1, 1, 2)
+    starts = dict(state=state, history=torch.zeros(1, 1, 16, 4), commands=torch.zeros(1, 1, 2, 1),
+                  states=state[:, :, None], delay=torch.zeros(1, 1, dtype=torch.long),
+                  sensor=torch.zeros(1, 1, dtype=torch.long), bias=torch.zeros(1, 1, 1),
+                  case=torch.zeros(1, 1, dtype=torch.long), tick=torch.tensor([[1]]),
+                  mode_code=torch.tensor([[27]]), next_state=torch.tensor([[[-.1, 0.]]]),
+                  issued=torch.tensor([[[.9]]]))
+    qs = torch.zeros(1, 3, 1)
+    refs = qs, qs, torch.zeros(1, 3, 7), torch.zeros(1, dtype=torch.long)
+    seen = []
+
+    def score(_, x, old, issued, *args):
+        seen.append((x, issued))
+        return torch.zeros_like(x[:, 0])
+
+    monkeypatch.setattr('superreach.urdf.gpu_learn.score', score)
+    value = lambda x: x[..., :1]*0
+    loss, critic, logs = imagine(actor, lambda x, cmd, delay: x + cmd, value, value, starts, refs,
+                                 torch.zeros(1), dict(horizon=2, ctrl_dt=.02, substeps=10, kq_smooth=0,
+                                 self_collision_fk_weight=100., self_collision_margin=.5),
+                                 torch.Generator().manual_seed(0), Clearance())
+    torch.testing.assert_close(loss, torch.tensor(.18))  # .02 * 100 * (.5-.2)^2; second step masked.
+    torch.testing.assert_close(logs['fk_real_reward_rate'], torch.tensor(36.))
+    torch.testing.assert_close(critic, .25*(torch.tensor(.18).square()+torch.tensor(.72).square()))
+    torch.testing.assert_close(seen[-1], (starts['next_state'][0], starts['issued'][0]))
+    loss.backward()
+    torch.testing.assert_close(actor.u.grad, torch.tensor(-1.2))
 
 
 def test_explicit_cuda_preflight_does_not_write_when_hidden(tmp_path):
@@ -253,7 +309,10 @@ def test_explicit_cuda_preflight_does_not_write_when_hidden(tmp_path):
     assert not out.exists()
 
 
-def test_cli_admits_cuda_config_without_importing_simulator(monkeypatch, tmp_path):
+@pytest.mark.parametrize('tracking', ({}, dict(tracking_reward='log-multiscale', tracking_log_scale=.006),
+                                      dict(tracking_reward='linear-log', tracking_log_scale=.002,
+                                           tracking_log_weight=3.)))
+def test_cli_admits_cuda_config_without_importing_simulator(monkeypatch, tmp_path, tracking):
     api = object()
     calls = []
 
@@ -267,14 +326,17 @@ def test_cli_admits_cuda_config_without_importing_simulator(monkeypatch, tmp_pat
             '--device', 'cuda', '--num-envs', '73', '--horizon', '12', '--updates', '1', '--seed', '9',
             '--wm-batch', '96', '--actor-batch', '192', '--lr-scale', '1.5',
             '--obs-delay', '2', '--action-delay', '40', '--no-disable-away', '--kq-smooth', '0',
-            '--kq-sigma', '.003', '--command-slew', '-.12', '--command-accel', '-.0001', '--goal-source', 'online']
+            '--kq-sigma', '.003', '--command-slew', '-.12', '--command-accel', '-.0001', '--goal-source', 'online',
+            '--self-collision-fk-weight', '600', '--self-collision-margin', '.04']
+    args.extend(arg for k, v in tracking.items() for arg in ('--'+k.replace('_', '-'), str(v)))
     monkeypatch.setattr(sys, 'argv', args)
     assert cli.main() == 0
     assert calls == [(tmp_path/'scene', tmp_path/'train', None,
                       dict(api=api, num_envs=73, wm_batch=96, actor_batch=192, lr_scale=1.5,
                            horizon=12, updates=1, seed=9, obs_delay=2, action_delay=40.,
                            disable_away=False, kq_smooth=0., kq_sigma=.003, command_slew=-.12,
-                           command_accel=-.0001, goal_source='online'))]
+                           command_accel=-.0001, goal_source='online', self_collision_fk_weight=600.,
+                           self_collision_margin=.04, **tracking))]
 
 
 def test_cuda_reward_and_delay_defaults_match_n53():
@@ -298,6 +360,8 @@ def test_cuda_reward_and_delay_defaults_match_n53():
     ('cuda', '--lr-scale', 'nan'), ('cuda', '--lr-scale', 'inf'),
     ('cpu', '--wm-batch', '512'), ('cpu', '--actor-batch', '1024'),
     ('cpu', '--lr-scale', '1.5'), ('auto', '--lr-scale', '1.5'),
+    ('cpu', '--self-collision-fk-weight', '2'), ('cpu', '--self-collision-margin', 'nan'),
+    ('cuda', '--self-collision-fk-weight', '-1'),
     ('auto', '--wm-batch', '512'),
 ])
 def test_invalid_cuda_options_fail_before_writing(tmp_path, monkeypatch, capsys, device, flag, value):
@@ -308,7 +372,11 @@ def test_invalid_cuda_options_fail_before_writing(tmp_path, monkeypatch, capsys,
                                     '--output', str(out), '--device', device, flag, value])
     with pytest.raises(SystemExit, match='2'):
         cli.main()
-    assert flag in capsys.readouterr().err.splitlines()[-1]
+    message = capsys.readouterr().err.splitlines()[-1]
+    if flag.startswith('--self-collision') and value in ('nan', '-1'):
+        assert 'FK clearance weight and margin must be finite and nonnegative' in message
+    else:
+        assert flag in message
     assert not out.exists()
 
 
@@ -323,8 +391,9 @@ def test_train_cuda_rejects_invalid_options(tmp_path, options):
     assert not out.exists()
 
 
-@pytest.mark.parametrize('custom_batches', [False, True])
-def test_native_cuda_plant_and_online_cli(tmp_path, monkeypatch, custom_batches):
+@pytest.mark.parametrize('tracking_reward', ['legacy', 'log-multiscale', 'linear-log'])
+def test_native_cuda_plant_and_online_cli(tmp_path, monkeypatch, tracking_reward):
+    custom_batches = tracking_reward != 'legacy'
     api = simulation_api(required=False)
     if api is None:
         pytest.skip('Requires CUDA and the GPU extra')
@@ -349,7 +418,8 @@ def test_native_cuda_plant_and_online_cli(tmp_path, monkeypatch, custom_batches)
     del plant
 
     out = tmp_path/'online'
-    options = ['--wm-batch', '96', '--actor-batch', '192', '--lr-scale', '1.5'] if custom_batches else []
+    options = ['--wm-batch', '96', '--actor-batch', '192', '--lr-scale', '1.5',
+               '--tracking-reward', tracking_reward] if custom_batches else []
     monkeypatch.setattr(sys, 'argv', ['superreach.urdf', 'run-e2e', '--device', 'cuda', '--num-envs', '8',
                                     '--urdf', str(EXAMPLE), '--output', str(out), '--goal-source', 'online',
                                     '--updates', '5', '--horizon', '3', '--episodes-per-suite', '1',
@@ -384,3 +454,8 @@ def test_native_cuda_plant_and_online_cli(tmp_path, monkeypatch, custom_batches)
     actor, payload = load_policy(model, spec, out/'train/actor.pt')
     assert torch.count_nonzero(actor.decoder[-1].weight) > 0
     assert payload['actor_updates'] == 5 and payload['lineage']['dataset'] is None
+    tracking = dict(tracking_reward=tracking_reward, tracking_log_scale=.003) if custom_batches else {}
+    if tracking_reward == 'linear-log':
+        tracking['tracking_log_weight'] = 2.
+    for fields in (recipe, status, training['lineage'], payload['lineage']):
+        assert {k: v for k, v in fields.items() if k.startswith('tracking_')} == tracking

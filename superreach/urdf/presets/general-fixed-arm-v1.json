@@ -1,0 +1,30 @@
+{
+  "schema": "superreach.urdf.dr/1",
+  "name": "general-fixed-arm-v1",
+  "description": "Generic opt-in small-arm commissioning example, not auto-applied: replace payload cap/mount and passive bounds with per-robot values. Payload 0-2 kg legacy-style example, 40 mm solid-sphere proxy at +35 mm along arm_tcp_site +Z, +/-20 mm xyz, 10% empty. Links x[0.90,1.10] mass, +/-5 mm COM, x[0.90,1.10] principal inertia. Additive damping 0-0.20, frictionloss 0-0.20, armature 0-0.010 (zero-base example). Kp x[0.90,1.10], Kv x[0.85,1.15]; effort caps fixed. 10% exact-nominal hardware.",
+  "units": "SI: m, kg, s, rad, N*m, kg*m^2",
+  "binding": {"scene_digest": null, "joint_names": null, "mujoco": null},
+  "seeds": {"catalog": 20261113},
+  "payload": {
+    "mount_site": "arm_tcp_site",
+    "max_kg": 2.0,
+    "anchors_kg": [0.0, 0.5, 1.0, 1.5, 2.0],
+    "rows": 2048,
+    "center_m": [0.0, 0.0, 0.035],
+    "offset_m": [0.020, 0.020, 0.020],
+    "radius_m": 0.04,
+    "empty_probability": 0.1,
+    "catalog_sha256": null
+  },
+  "hardware": {
+    "nominal_probability": 0.1,
+    "link_mass_scale": [0.90, 1.10],
+    "link_com_offset_m": [0.005, 0.005, 0.005],
+    "link_inertia_scale": [0.90, 1.10],
+    "damping_add": [0, 0.20],
+    "frictionloss_add": [0, 0.20],
+    "armature": {"mode": "add", "range": [0, 0.010]},
+    "kp_scale": [0.90, 1.10],
+    "kv_scale": [0.85, 1.15]
+  }
+}

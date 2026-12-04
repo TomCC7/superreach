@@ -1,4 +1,5 @@
 """One causal observation and issued-command contract for native and imagined steps."""
+import copy
 import math
 
 import mujoco as mj
@@ -41,17 +42,58 @@ def append_history(history, state, issued, bias=None, rng=None):
 
 
 class Plant:
-    def __init__(self, model, spec, seed):
+    """Native plant. With ``dr`` (a bound DR profile) it owns a private physics model.
+
+    The caller's model stays pristine for FK, validity and goal generation; DR draws use the
+    profile's own payload/hardware generators so the sensor-noise stream is unchanged.
+    """
+    def __init__(self, model, spec, seed, dr=None):
+        self.dr = dr
+        if dr is not None:
+            dr.check_model(model)
+            model = copy.deepcopy(model)
+            self.scratch = mj.MjData(model)
+            self.dr_rngs = dr.make_rngs(seed)
+            self.payload_row = self.hardware = None
         self.model = model
         self.data = mj.MjData(model)
         self.spec = spec
         self.steps = spec['substeps']
         self.rng = torch.Generator().manual_seed(seed)
 
+    @property
+    def theta(self):
+        """Normalized privileged physical context [1, context_dim] of the current episode."""
+        if self.dr is None or self.payload_row is None:
+            raise RuntimeError('Physical context requires a DR-enabled plant after reset')
+        return self.dr.read_theta(self.model, self.hardware).float()
+
+    def switch_payload(self, row):
+        """Evaluation-only payload jump: swap inertia, keep q/dq/time/ctrl/history/queues.
+
+        The next ``step`` integrates under the new payload; no impulse or momentum transfer.
+        """
+        if self.dr is None or self.payload_row is None:
+            raise RuntimeError('Payload switches require a DR-enabled plant after reset')
+        row = self.dr.check_row(row).clone()
+        self.dr.apply(self.model, self.scratch, row, self.hardware)
+        mj.mj_forward(self.model, self.data)
+        self.payload_row = row
+
     def state(self):
         return torch.tensor(np.r_[self.data.qpos, self.data.qvel], dtype=torch.float32)[None]
 
-    def reset(self, q, delay=0, obs_delay=0, noisy=False):
+    def reset(self, q, delay=0, obs_delay=0, noisy=False, payload_row=None, hardware=None):
+        if self.dr is None:
+            if payload_row is not None or hardware is not None:
+                raise ValueError('payload_row/hardware require a DR-enabled plant')
+        else:
+            # Fixed rows bypass (and do not advance) their own stream; streams are independent.
+            row = self.dr.sample_payload(self.dr_rngs['payload']) if payload_row is None else self.dr.check_row(payload_row)
+            hw = (self.dr.sample_hardware(self.dr_rngs['hardware']) if hardware is None
+                  else self.dr.check_hardware(hardware))
+            self.dr.apply(self.model, self.scratch, row, hw)
+            self.payload_row, self.hardware = row.clone(), hw.clone()
         mj.mj_resetData(self.model, self.data)
         self.data.qpos[:] = q
         self.data.ctrl[:] = q

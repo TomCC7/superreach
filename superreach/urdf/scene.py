@@ -175,6 +175,60 @@ def load_scene(path):
     return model, spec
 
 
+def layout(model, spec):
+    """Validated name-based joint->DOF/body/actuator lookup for physical randomization.
+
+    Requires one hinge DOF and one distinct moving body per controlled joint, and unit-gear
+    joint position actuators (fixed gain, affine bias with bias_q == -Kp, bias_dq <= 0).
+    """
+    names = spec['joint_names']
+    n = len(names)
+    joints = [mj.mj_name2id(model, mj.mjtObj.mjOBJ_JOINT, name) for name in names]
+    if any(j < 0 for j in joints) or model.njnt != n or model.nu != n:
+        raise ValueError('Scene joints/actuators do not match robot spec')
+    if any(model.jnt_type[j] != mj.mjtJoint.mjJNT_HINGE for j in joints):
+        raise ValueError('Physical randomization supports hinge joints only')
+    dofs = [int(model.jnt_dofadr[j]) for j in joints]
+    bodies = [int(model.jnt_bodyid[j]) for j in joints]
+    if dofs != list(range(n)) or len(set(bodies)) != n or any(model.body_jntnum[b] != 1 for b in bodies):
+        raise ValueError('Expected one hinge DOF on one distinct moving body per joint')
+    actuators = []
+    for name, j in zip(names, joints, strict=True):
+        hits = [a for a in range(model.nu) if model.actuator_trnid[a, 0] == j]
+        if len(hits) != 1:
+            raise ValueError(f'{name}: expected exactly one actuator')
+        a = hits[0]
+        gear = model.actuator_gear[a]
+        if (model.actuator_trntype[a] != mj.mjtTrn.mjTRN_JOINT or gear[0] != 1 or np.any(gear[1:] != 0)
+                or model.actuator_dyntype[a] != mj.mjtDyn.mjDYN_NONE
+                or model.actuator_gaintype[a] != mj.mjtGain.mjGAIN_FIXED
+                or model.actuator_biastype[a] != mj.mjtBias.mjBIAS_AFFINE):
+            raise ValueError(f'{name}: expected a unit-gear joint position actuator')
+        kp, bias = model.actuator_gainprm[a, 0], model.actuator_biasprm[a]
+        if not kp > 0 or bias[0] != 0 or bias[1] != -kp or bias[2] > 0 or np.any(model.actuator_gainprm[a, 1:] != 0):
+            raise ValueError(f'{name}: actuator is not a position servo (bias_q == -Kp, bias_dq <= 0)')
+        actuators.append(a)
+    if actuators != list(range(n)):
+        raise ValueError('Actuators must be ordered like joints')
+    return dict(n=n, joints=joints, dofs=dofs, bodies=bodies, actuators=actuators,
+                body_names=[model.body(b).name for b in bodies])
+
+
+def mount_frame(model, site, last_body):
+    """Body and local site transform of a payload mount, required to move with the last joint."""
+    s = mj.mj_name2id(model, mj.mjtObj.mjOBJ_SITE, site)
+    if s < 0:
+        raise ValueError(f'Unknown payload mount site: {site}')
+    body = b = int(model.site_bodyid[s])
+    while b != last_body and b != 0:
+        b = int(model.body_parentid[b])
+    if b != last_body:
+        raise ValueError(f'Payload mount site {site} does not move with the last controlled joint')
+    rot = np.zeros(9)
+    mj.mju_quat2Mat(rot, model.site_quat[s])
+    return dict(site=s, body=body, pos=model.site_pos[s].copy(), quat=model.site_quat[s].copy(), rot=rot.reshape(3, 3))
+
+
 def configuration(model, data, q):
     data.qpos[:] = q
     data.qvel[:] = 0

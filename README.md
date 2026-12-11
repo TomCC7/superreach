@@ -2,7 +2,7 @@
 
 SuperReach trains a single policy to track end-effector pose, Cartesian position, or joint-angle targets for a fixed-base robot arm in simulation. Bring an expanded URDF with a serial chain of bounded revolute joints, or start with the included six-joint example. No pretrained weights or datasets are required.
 
-[Live Demo (hosted separately)](https://huggingface.co/spaces/playercc7/superreach) · [Project write-up](https://tomcc7.github.io/projects/superreach/)
+[Live Demo (hosted separately)](https://huggingface.co/spaces/playercc7/superreach) · [Project write-up](https://tomcc7.github.io/projects/superreach/) · [Dimensional](https://dimensional.org)
 
 ## CPU quickstart
 
@@ -35,6 +35,6 @@ In the archived native simulations, rated-load TCP P95 improved over the same-ro
 
 ## Acknowledgements and license
 
-[SuperMimic](https://supermimic.github.io/) informed the differentiable world model and policy training; the CUDA learner incorporates components credited to ETH Zurich and Chong Zhang. [PolicyIK](https://tinaliu0123.github.io/PolicyIK/) inspired the end-effector tracking formulation.
+SuperReach was developed at [Dimensional](https://dimensional.org) ([dimensionalOS](https://github.com/dimensionalOS)). [SuperMimic](https://supermimic.github.io/) informed the differentiable world model and policy training; the CUDA learner incorporates components credited to ETH Zurich and Chong Zhang. [PolicyIK](https://tinaliu0123.github.io/PolicyIK/) inspired the end-effector tracking formulation.
 
 [Apache-2.0](LICENSE); see [NOTICE](NOTICE) for attribution. The [MakerMods license referenced in the notice](third_party/MakerMods-LICENSE.txt) is retained here for provenance. Simulation results are not hardware validation or collision-safety guarantees.

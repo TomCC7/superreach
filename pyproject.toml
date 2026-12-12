@@ -18,12 +18,39 @@ dependencies = [
 
 [project.scripts]
 superreach-urdf = "superreach.urdf.__main__:main"
+prep = "superreach.cli:prep"
+train = "superreach.cli:train"
+eval = "superreach.cli:evaluate"
+export = "superreach.cli:export"
 
 [project.optional-dependencies]
 # The URDF pipeline is part of the base install.
 urdf = []
 test = ["pytest>=8,<10"]
-gpu = ["mjlab==1.6.1", "mujoco==3.11.0", "mujoco-warp==3.11.0", "warp-lang==1.14.0", "torch==2.14.1", "torchvision==0.29.1"]
+gpu = [
+  "mjlab==1.6.1; python_version < '3.14'",
+  "mujoco==3.11.0; python_version < '3.14'",
+  "mujoco-warp==3.11.0; python_version < '3.14'",
+  "warp-lang==1.14.0; python_version < '3.14'",
+  "torch==2.14.1; python_version < '3.14'",
+  "torchvision==0.29.1; python_version < '3.14'",
+]
+
+[tool.uv]
+# mjlab also installs a `train` executable. Refresh our entry points on `uv run`
+# so they take precedence after the GPU extra has been installed.
+reinstall-package = ["superreach"]
+
+[tool.uv.sources]
+# Keep the same Torch build when `uv run` syncs without --extra gpu.
+# CUDA-enabled Torch also runs on CPU, including on hosts without a GPU.
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }]
+torchvision = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 
 [tool.setuptools.packages.find]
 include = ["superreach", "superreach.*"]

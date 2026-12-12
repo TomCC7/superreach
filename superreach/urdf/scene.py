@@ -40,7 +40,8 @@ def substep_count(ctrl_dt, sim_dt):
     return round(ratio)
 
 
-def prepare(urdf, output, ee=None, kp=50., kd=4., ctrl_dt=.02, sim_dt=.002, home=None, package_root=None, drop_visual_meshes=False):
+def prepare(urdf, output, ee=None, kp=50., kd=4., ctrl_dt=.02, sim_dt=.002, home=None,
+            package_root=None, drop_visual_meshes=False, *, exclude_contact=()):
     from ..geometry import TCP
 
     nstep = substep_count(ctrl_dt, sim_dt)
@@ -95,6 +96,16 @@ def prepare(urdf, output, ee=None, kp=50., kd=4., ctrl_dt=.02, sim_dt=.002, home
     native = mj.MjSpec.from_string(ET.tostring(robot, encoding='unicode'), assets=assets)
     imported = native.compile()
     scene = ET.fromstring(native.to_xml())
+    if exclude_contact:
+        body_names = {b.get('name') for b in scene.iter('body')}
+        pairs = set()
+        contact = ET.SubElement(scene, 'contact')
+        for a, b in exclude_contact:
+            pair = tuple(sorted((a, b)))
+            if not a or not b or a == b or a not in body_names or b not in body_names or pair in pairs:
+                raise ValueError(f'Invalid or duplicate contact exclusion: {a}, {b}')
+            pairs.add(pair)
+            ET.SubElement(contact, 'exclude', body1=a, body2=b)
     compiler = scene.find('compiler')
     if compiler is None:
         compiler = ET.SubElement(scene, 'compiler')

@@ -57,6 +57,25 @@ def test_step_causality_and_validation(tmp_path):
         load_scene(scene)
 
 
+def test_prepare_explicit_contact_exclusion(tmp_path):
+    urdf = tmp_path/'overlap.urdf'
+    urdf.write_text(EXAMPLE.read_text().replace('xyz="0 0 0.10"', 'xyz="0 0 0"'))
+    opts = ('prepare', '--urdf', urdf, '--output', tmp_path/'scene')
+    with pytest.raises(subprocess.CalledProcessError, match='exit status 2') as exc:
+        cli(*opts)
+    assert 'Home configuration has a penetrating contact' in exc.value.stderr
+    for bad in [('base', 'missing'), ('base', 'base'), ('link_1', 'base')]:
+        with pytest.raises(subprocess.CalledProcessError) as exc:
+            cli(*opts, '--exclude-contact', 'base', 'link_1', '--exclude-contact', *bad)
+        assert 'Invalid or duplicate contact exclusion' in exc.value.stderr
+    cli(*opts, '--exclude-contact', 'base', 'link_1')
+    model, _ = load_scene(tmp_path/'scene')
+    assert model.nexclude == 1
+    assert model.ngeom == 14  # No collision or visual geometry was removed.
+    data = mj.MjData(model)
+    assert configuration(model, data, np.zeros(6))
+
+
 def test_full_cli_and_checkpoint(tmp_path):
     scene, train_data, eval_data, fit = (tmp_path/k for k in ('scene', 'train_data', 'eval_data', 'train'))
     cli('prepare', '--urdf', EXAMPLE, '--output', scene)

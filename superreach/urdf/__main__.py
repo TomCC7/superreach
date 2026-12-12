@@ -22,6 +22,8 @@ def model_options(p):
     p.add_argument('--sim-dt', type=float, default=.002)
     p.add_argument('--package-root', type=Path, help='Parent directory of package:// mesh packages')
     p.add_argument('--drop-visual-meshes', action='store_true', help='Drop only mesh visuals (e.g. unsupported DAE)')
+    p.add_argument('--exclude-contact', action='append', nargs=2, default=[], metavar=('BODY1', 'BODY2'),
+                   help='Exclude one known overlapping pair of compiled bodies (repeatable)')
 
 
 def data_options(p, backend_flag):
@@ -113,7 +115,7 @@ def main():
 
     def make(scene):
         return prepare(a.urdf, scene, a.end_effector_link, a.kp, a.kd, a.ctrl_dt, a.sim_dt,
-                       a.home_q, a.package_root, a.drop_visual_meshes)
+                       a.home_q, a.package_root, a.drop_visual_meshes, exclude_contact=a.exclude_contact)
 
     def bank(scene, dest, seed):
         if a.data_backend == 'curobo':
